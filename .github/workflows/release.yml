@@ -1,0 +1,75 @@
+# Builds Noctae for macOS from its private source and publishes it here: the disk image, the signed update archive
+# and latest.json, read by the updater of the app. The source never leaves the runner: no artifact, no cache built
+# from it, nothing printed from it. Started by hand once the version is released in the source.
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version of the app to publish (its desktop@<version> tag in the source)
+        required: true
+
+concurrency: release
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    env:
+      NX_NO_CLOUD: 'true'
+      NX_DAEMON: 'false'
+      VERSION: ${{ inputs.version }}
+    steps:
+      - name: Check the version
+        run: '[[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || { echo "Not a version: $VERSION"; exit 1; }'
+
+      # Read-only deploy key of the source repository
+      - name: Checkout the source
+        uses: actions/checkout@v7
+        with:
+          repository: LouisMazel/ripple
+          ref: desktop@${{ inputs.version }}
+          ssh-key: ${{ secrets.SOURCE_DEPLOY_KEY }}
+          persist-credentials: false
+          # The release notes read the tags of the release
+          fetch-depth: 0
+
+      - uses: pnpm/setup@v3
+        with:
+          install: false
+          node-version-file: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install
+        run: pnpm install --frozen-lockfile --ignore-scripts
+
+      # Fails on an internal term: nothing is published then
+      - name: Release notes
+        run: node scripts/release-notes.ts "$VERSION" > "$RUNNER_TEMP/notes.md"
+
+      - name: Build, sign and package
+        run: pnpm exec nx run desktop:dmg --output-style=static
+
+      - name: Update archive and latest.json
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: scripts/macos/make-update.sh "$RUNNER_TEMP/notes.md"
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          bundle=apps/desktop/src-tauri/target/release/bundle
+          gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --title "Noctae $VERSION" --notes-file "$RUNNER_TEMP/notes.md" \
+            "$bundle/dmg/Noctae.dmg" "$bundle/update/Noctae.app.tar.gz" "$bundle/update/Noctae.app.tar.gz.sig" "$bundle/update/latest.json"
