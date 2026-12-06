@@ -1,6 +1,7 @@
 # Builds Noctae for macOS from its private source and publishes it here: the disk image, the signed update archive
-# and latest.json, read by the updater of the app. The source never leaves the runner: no artifact, no cache built
-# from it, nothing printed from it. Started by hand once the version is released in the source.
+# and latest.json, read by the updater of the app. The source never leaves the runner: no artifact, no cache, and the
+# output of the build is never printed (a compiler error would quote the source). Started by hand from main once the
+# version is released in the source; the secrets live in the `release` environment, limited to main.
 name: Release
 
 on:
@@ -17,7 +18,9 @@ permissions:
 
 jobs:
   release:
+    if: github.ref == 'refs/heads/main'
     runs-on: macos-latest
+    environment: release
     timeout-minutes: 45
     env:
       NX_NO_CLOUD: 'true'
@@ -29,45 +32,52 @@ jobs:
 
       # Read-only deploy key of the source repository
       - name: Checkout the source
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: LouisMazel/ripple
           ref: desktop@${{ inputs.version }}
           ssh-key: ${{ secrets.SOURCE_DEPLOY_KEY }}
           persist-credentials: false
 
-      - uses: pnpm/setup@v3
+      - uses: pnpm/setup@731dfb6463bbd11c11fd0ee11fe00ed0e36d48a1 # v3
         with:
           install: false
           node-version-file: false
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version-file: .nvmrc
-      - uses: oven-sh/setup-bun@v2
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version-file: .bun-version
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
 
       - name: Install
-        run: pnpm install --frozen-lockfile --ignore-scripts
+        run: pnpm install --frozen-lockfile --ignore-scripts > /dev/null
 
       # The notes committed by the release, checked again: an internal term stops here, nothing is published
       - name: Release notes
         run: node scripts/release-notes.ts "$VERSION" > "$RUNNER_TEMP/notes.md"
 
+      # Output kept off the logs: on a failure, build the same tag locally to read it
       - name: Build, sign and package
-        run: pnpm exec nx run desktop:dmg --output-style=static
+        run: |
+          pnpm exec nx run desktop:dmg --output-style=static > "$RUNNER_TEMP/build.log" 2>&1 || {
+            echo "The build failed: run 'pnpm exec nx run desktop:dmg' at desktop@$VERSION locally"
+            exit 1
+          }
 
       - name: Update archive and latest.json
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: scripts/macos/make-update.sh "$RUNNER_TEMP/notes.md"
+        run: scripts/macos/make-update.sh "$RUNNER_TEMP/notes.md" > /dev/null
 
+      # A draft first, published once every file is there: latest.json never points to a missing archive
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           bundle=apps/desktop/src-tauri/target/release/bundle
-          gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --title "Noctae $VERSION" --notes-file "$RUNNER_TEMP/notes.md" \
+          gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --draft --title "Noctae $VERSION" --notes-file "$RUNNER_TEMP/notes.md" \
             "$bundle/dmg/Noctae.dmg" "$bundle/update/Noctae.app.tar.gz" "$bundle/update/Noctae.app.tar.gz.sig" "$bundle/update/latest.json"
+          gh release edit "v$VERSION" --repo "$GITHUB_REPOSITORY" --draft=false --latest
