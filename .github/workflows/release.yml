@@ -35,8 +35,6 @@ jobs:
           ref: desktop@${{ inputs.version }}
           ssh-key: ${{ secrets.SOURCE_DEPLOY_KEY }}
           persist-credentials: false
-          # The release notes read the tags of the release
-          fetch-depth: 0
 
       - uses: pnpm/setup@v3
         with:
@@ -53,7 +51,7 @@ jobs:
       - name: Install
         run: pnpm install --frozen-lockfile --ignore-scripts
 
-      # Fails on an internal term: nothing is published then
+      # The notes committed by the release, checked again: an internal term stops here, nothing is published
       - name: Release notes
         run: node scripts/release-notes.ts "$VERSION" > "$RUNNER_TEMP/notes.md"
 
