@@ -82,9 +82,15 @@ The menu bar icon tells you when something needs you. The popover shows what to 
 </tr>
 </table>
 
-## Nothing leaves your Mac
+## Your code never leaves your Mac
 
 Noctae has no server that reads your code. Audits compare your lockfiles with a local copy of the public advisories. Git, registries and AI are reached with your own credentials, and your tokens stay in the macOS keychain.
+
+What does leave, and only that:
+
+- **Anonymous errors and usage**, to fix what breaks: counts and error types, never a repository, package, branch, path, code or secret. On by default, off in **Settings › Privacy**.
+- **The license check**, for Pro: your key and an anonymous fingerprint of your Mac.
+- **A bug report**, only when you send one, after you have read what it contains.
 
 ## In your CI too
 
