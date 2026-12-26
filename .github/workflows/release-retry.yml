@@ -1,0 +1,64 @@
+# GitHub gives up on a job after 15 minutes without a free macOS runner. Nothing ran then: the same build is started
+# again, three times at most. A build that started and failed is never started again.
+name: Retry the release
+
+on:
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+
+permissions:
+  actions: write
+
+jobs:
+  retry:
+    if: >-
+      github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.event == 'workflow_dispatch'
+      && github.event.workflow_run.head_branch == 'main'
+    # A retry that fails again can start this workflow too: one at a time
+    concurrency: release-retry
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RUN: ${{ github.event.workflow_run.id }}
+    steps:
+      - name: Start the build again while no runner took it
+        run: |
+          runs="repos/$GH_REPO/actions/runs/$RUN"
+          newest="repos/$GH_REPO/actions/workflows/release.yml/runs?event=workflow_dispatch&branch=main&per_page=1"
+
+          while true; do
+            # An error of the API is read again: the timeout of the job ends the loop
+            state=$(gh api "$runs" --jq '"\(.run_attempt) \(.status) \(.conclusion)"') \
+              && steps=$(gh api "$runs/jobs" --jq '[.jobs[].steps | length] | add // 0') \
+              && latest=$(gh api "$newest" --jq '.workflow_runs[0].id') \
+              || { sleep 30; continue; }
+            read -r attempt status conclusion <<< "$state"
+
+            if [ "$steps" -gt 0 ]; then
+              echo "A runner took the build (attempt $attempt): nothing to do"
+              exit 0
+            fi
+            if [ "$status" != completed ]; then
+              sleep 30
+              continue
+            fi
+            if [ "$conclusion" != failure ]; then
+              echo "The build ended as $conclusion: nothing to do"
+              exit 0
+            fi
+            # An older version built after a newer one would become the latest
+            if [ "$latest" != "$RUN" ]; then
+              echo "A newer release was started: this one stays as it is"
+              exit 0
+            fi
+            if [ "$attempt" -ge 4 ]; then
+              echo "::error::No macOS runner after $attempt attempts. Start the release again later, or publish it from a Mac"
+              exit 1
+            fi
+            echo "No macOS runner for attempt $attempt: starting the build again"
+            gh run rerun "$RUN" || true
+            sleep 60
+          done
